@@ -11,22 +11,22 @@
  *
  * ============================================================================ */
 
-#ifndef _STC_SMPTE_SPI_H_
-#define _STC_SMPTE_SPI_H_
+#ifndef _STC_SMPTE_CTL_H_
+#define _STC_SMPTE_CTL_H_
 
-/* SMPTE CONTROLLER SPI SLAVE REGISTERS
+/* SMPTE CONTROLLER I2C REGISTERS
  *
  * All registers are 16-bits with the upper word containing the command
  * and flag bits. The lower 8-bits contains any data or flags.
  *
  *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
- *   | R | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
- *   | W | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+ *   | A | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
+ *   | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
  *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |   |       |   |           |   |                           |
- *     |   +---+---+   +-----+-----+   +-------------+-------------+
- *     |       |             |                       |
- *    R/W     RSVD          REG                  DATA/FLAGS
+ *     |           |   |           |   |                           |
+ *     +-----+-----+   +-----+-----+   +-------------+-------------+
+ *           |               |                       |
+ *          RSVD            REG                  DATA/FLAGS
  *
  * The SMPTE_REG_DATA command register returns an additional 32-bits
  * time code data containing the HH:MM:SS:FF as follows.
@@ -96,6 +96,6 @@
 #define SMPTE_DECCTL_ENABLE     (1 << 7)        /* SMPTE decoder enable bit    */
 #define SMPTE_DECCTL_DISABLE    (0)
 
-#endif /* _STC_SMPTE_SPI_H_ */
+#endif /* _STC_SMPTE_CTL_H_ */
 
 /* End-Of-File */

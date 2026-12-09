@@ -46,7 +46,7 @@ extern "C" {
 #define Board_initWatchdog          STC_SMPTE_initWatchdog
 
 #define Board_I2C                   STC_SMPTE_I2C0          /* I2C0 : command and control requests */
-#define Board_SPI                   STC_SMPTE_SPI0		    /* SSI0 : SPI master to STC timecode streamer */
+#define Board_SPI                   STC_SMPTE_SPI0		    /* SSI0 : SPI slave to STC timecode streamer */
 
 #define Board_BOOTLOAD              STC_SMPTE_BOOTLOAD      /* 0 = PA7 */
 #define Board_SMPTE_INT_N           STC_SMPTE_INT_N         /* 2 = PA6 */
