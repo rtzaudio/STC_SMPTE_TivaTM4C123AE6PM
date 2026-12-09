@@ -50,6 +50,10 @@
  *                 HOUR                             MINS
  */
 
+/* Default I2C Addresses for R/W */
+#define SMPTE_I2C_WRITE (0x4E >> 1)     /* SMPTE device addr for WRITES   */
+#define SMPTE_I2C_READ  (0x4F >> 1)     /* SMPTE device addr for READS    */
+
 /* Upper bit of indicates R/W */
 #define SMPTE_F_READ            (1 << 15)       /* Bit-16 1=read 0=write reg   */
 

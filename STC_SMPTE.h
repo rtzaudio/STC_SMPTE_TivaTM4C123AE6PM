@@ -97,7 +97,7 @@ Int main();
 void SysConfig_Init(SYSCFG* p);
 int32_t SysConfig_Write(SYSCFG* sp);
 int32_t SysConfig_Read(SYSCFG* sp);
-Void SPI_SlaveTask(UArg a0, UArg a1);
+Void ControlTask(UArg a0, UArg a1);
 
 #ifdef __cplusplus
 }

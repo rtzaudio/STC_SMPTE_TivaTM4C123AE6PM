@@ -119,7 +119,8 @@ extern volatile bool g_bPostInterrupts;
 extern volatile bool g_encoderEnabled;
 
 /* Static Function Prototypes */
-static bool SPI_transferSync(SPI_Handle handle, SPI_Transaction *transaction);
+static bool SMPTE_WriteReg(I2C_Handle handle, uint16_t regdata);
+static bool SMPTE_ReadReg(I2C_Handle handle, uint16_t *result);
 
 //*****************************************************************************
 // Main Program Entry Point
@@ -147,58 +148,137 @@ Int main()
     taskParams.stackSize = 2948;
     taskParams.priority  = 10;
 
-    if (Task_create(SPI_SlaveTask, &taskParams, &eb) == NULL)
-        System_abort("SPI_SlaveTask!\n");
+    if (Task_create(ControlTask, &taskParams, &eb) == NULL) {
+        System_abort("ControlTask!\n");
+    }
 
     BIOS_start();    /* does not return */
 
     return 0;
 }
 
+
+/* SMPTE CONTROLLER I2C SLAVE REGISTERS
+ *
+ * All registers are 16-bits with the upper word containing the command
+ * and flag bits. The lower 8-bits contains any associated data byte.
+ *
+ *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+ *   | R | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
+ *   | W | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+ *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *     |   |       |   |           |   |                           |
+ *     |   +---+---+   +-----+-----+   +-------------+-------------+
+ *     |       |             |                       |
+ *    R/W     RSVD          REG                  DATA/FLAGS
+ *
+ *
+ * The SMPTE_REG_DATA command register returns an additional 32-bits
+ * of time code data containing the HH:MM:SS:FF as follows.
+ *
+ *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+ *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
+ *   |15 |14 |13 |12 |11 |10 | 9 | 8 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+ *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *     |                           |   |                           |
+ *     +-------------+-------------+   +-------------+-------------+
+ *                   |                               |
+ *                  SECS                           FRAME
+ *
+ *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+ *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
+ *   |31 |30 |29 |28 |27 |26 |25 |24 |23 |22 |21 |20 |19 |18 |17 |16 |
+ *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *     |                           |   |                           |
+ *     +-------------+-------------+   +-------------+-------------+
+ *                   |                               |
+ *                 HOUR                             MINS
+ */
 //*****************************************************************************
-// This is the main SPI slave task that handles communications with the
-// SPI master and allows control of the encoder and decoder services.
+// Read/Write a command to the SMPTE slave board
 //*****************************************************************************
 
-Void SPI_SlaveTask(UArg a0, UArg a1)
+static bool SMPTE_WriteReg(I2C_Handle handle, uint16_t regdata)
+{
+    bool success;
+    I2C_Transaction i2cTransaction;
+
+    uint16_t txWord = regdata;
+    uint16_t rxWord = 0;
+
+    i2cTransaction.writeCount = 2;
+    i2cTransaction.writeBuf   = &txWord;
+    i2cTransaction.readCount  = 0;
+    i2cTransaction.readBuf    = &rxWord;
+
+    i2cTransaction.slaveAddress = SMPTE_I2C_WRITE;
+
+    /* Initiate SPI transfer */
+    success = I2C_transfer(handle, &i2cTransaction);
+
+    return success;
+}
+
+static bool SMPTE_ReadReg(I2C_Handle handle, uint16_t *result)
+{
+    bool success;
+    I2C_Transaction i2cTransaction;
+
+    uint16_t txWord = 0;
+    uint16_t rxWord = 0;
+
+    i2cTransaction.writeCount = 0;
+    i2cTransaction.writeBuf   = &txWord;
+    i2cTransaction.readCount  = 2;
+    i2cTransaction.readBuf    = &rxWord;
+
+    i2cTransaction.slaveAddress = SMPTE_I2C_READ;
+
+    /* Initiate SPI transfer */
+    success = I2C_transfer(handle, &i2cTransaction);
+
+    if (success)
+        *result = rxWord;
+
+    return success;
+}
+
+//*****************************************************************************
+// This is the main I2C slave task that handles commands from the STC
+// master to control and configure the encode and decode services.
+//*****************************************************************************
+
+Void ControlTask(UArg a0, UArg a1)
 {
     bool success;
     uint8_t  cmd;
     uint16_t uRequest;
     uint16_t uReply;
-    uint16_t uDummy;
     uint16_t uData;
-    uint16_t uiData[4];
-    uint16_t uiReply[4];
-    SPI_Transaction transaction1;
-    SPI_Transaction transaction2;
-    SPI_Params spiParams;
-    SPI_Handle hSlave;
-    uint32_t key;
+    I2C_Handle handle;
+    I2C_Params i2cParams;
 
     /* Initialize the encoder and decoder */
     SMPTE_initEncoder();
     SMPTE_initDecoder();
 
     /* Read system parameters from EEPROM */
-    //SysConfig_Read(&g_cfg);
     SysConfig_Init(&g_cfg);
+    //SysConfig_Read(&g_cfg);
 
-    /* Open SLAVE SPI port from STC motherboard
-     * 1 Mhz, Moto fmt, polarity 1, phase 0
+    /* Open I2C0 bus from the STC to receive commands from
+     * the STC to configure or control the SMPTE decoder.
+     * It receives a 16-bit command and replies back with
+     * a 16-bit response word.
      */
-    SPI_Params_init(&spiParams);
+    I2C_Params_init(&i2cParams);
+    i2cParams.transferCallbackFxn = NULL;
+    i2cParams.transferMode        = I2C_MODE_BLOCKING;
+    i2cParams.bitRate             = I2C_100kHz;
 
-    spiParams.transferMode  = SPI_MODE_BLOCKING;
-    spiParams.mode          = SPI_SLAVE;
-    spiParams.frameFormat   = SPI_POL1_PHA0;
-    spiParams.bitRate       = 1000000;  //250000;
-    spiParams.dataSize      = 16;
-
-    hSlave = SPI_open(Board_SPI, &spiParams);
-
-    if (hSlave == NULL)
-        System_abort("Error initializing SPI0\n");
+    if ((handle = I2C_open(Board_I2C, &i2cParams)) == NULL) {
+        System_abort("Unable to open I2C port\n");
+    }
 
     /*
      * Enter the main SPI slave processing loop
@@ -206,16 +286,11 @@ Void SPI_SlaveTask(UArg a0, UArg a1)
 
     for(;;)
     {
+        uRequest = uReply = 0;
+
         /* Read the first 16-bits with the command and flag bits */
 
-        uReply = uRequest = uDummy = 0;
-
-        transaction1.count = 1;
-        transaction1.txBuf = (Ptr)&uDummy;
-        transaction1.rxBuf = (Ptr)&uRequest;
-
-        /* Send the SPI transaction */
-        success = SPI_transferSync(hSlave, &transaction1);
+        success = SMPTE_ReadReg(handle, &uRequest);
 
         if (!success)
         {
@@ -223,43 +298,6 @@ Void SPI_SlaveTask(UArg a0, UArg a1)
             System_printf("SPI slave rx failed\n");
             continue;
         }
-
-        /* SMPTE CONTROLLER SPI SLAVE REGISTERS
-         *
-         * All registers are 16-bits with the upper word containing the command
-         * and flag bits. The lower 8-bits contains any associated data byte.
-         *
-         *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
-         *   | R | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
-         *   | W | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
-         *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-         *     |   |       |   |           |   |                           |
-         *     |   +---+---+   +-----+-----+   +-------------+-------------+
-         *     |       |             |                       |
-         *    R/W     RSVD          REG                  DATA/FLAGS
-         *
-         *
-         * The SMPTE_REG_DATA command register returns an additional 32-bits
-         * of time code data containing the HH:MM:SS:FF as follows.
-         *
-         *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
-         *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
-         *   |15 |14 |13 |12 |11 |10 | 9 | 8 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
-         *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-         *     |                           |   |                           |
-         *     +-------------+-------------+   +-------------+-------------+
-         *                   |                               |
-         *                  SECS                           FRAME
-         *
-         *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
-         *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
-         *   |31 |30 |29 |28 |27 |26 |25 |24 |23 |22 |21 |20 |19 |18 |17 |16 |
-         *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-         *     |                           |   |                           |
-         *     +-------------+-------------+   +-------------+-------------+
-         *                   |                               |
-         *                 HOUR                             MINS
-         */
 
         /* Get the command portion bits from upper word */
         cmd = SMPTE_REG_GET(uRequest);
@@ -274,30 +312,21 @@ Void SPI_SlaveTask(UArg a0, UArg a1)
         switch(cmd)
         {
         case SMPTE_REG_REVID:
-
             /* ====================================================
              * SMPTE CARD REV/ID REGISTER (RO)
              * ====================================================
              */
-
             uReply = SMPTE_REVID;
-
-            /* Send the reply word back */
-            transaction2.count = 1;
-            transaction2.txBuf = (Ptr)&uReply;
-            transaction2.rxBuf = (Ptr)&uDummy;
-
-            /* Send the SPI transaction */
-            success = SPI_transferSync(hSlave, &transaction2);
+            /* Just echo the word back for now */
+            success = SMPTE_WriteReg(handle, uReply);
             break;
 
+#if 0
         case SMPTE_REG_ENCCTL:
-
             /* ====================================================
              * SMPTE GENERATOR CONTROL REGISTER (RW)
              * ====================================================
              */
-
             if (uRequest & SMPTE_F_READ)
             {
                 /* READ SMPTE GENERATOR CONTROL REGISTER */
@@ -635,35 +664,14 @@ Void SPI_SlaveTask(UArg a0, UArg a1)
                 }
             }
             break;
+#endif
 
         default:
-            /* Unknown command */
+            /* Just echo back any unknown word */
+            success = SMPTE_WriteReg(handle, uData);
             break;
         }
     }
-}
-
-//*****************************************************************************
-// This function handles any SPI transactions and sets the BUSY pin LOW
-// to indicate the SPI bus is currently in use. The master should monitor
-// and check the BUSY pin status before sending the slave any additional
-// commands on the SPI bus.
-//*****************************************************************************
-
-bool SPI_transferSync(SPI_Handle handle, SPI_Transaction *transaction)
-{
-    bool success;
-
-    /* Set BUSY pin low to indicate we're busy */
-    GPIO_write(Board_BUSY_N, PIN_LOW);
-
-    /* Send the SPI transaction */
-    success = SPI_transfer(handle, transaction);
-
-    /* Set BUSY back high to indicate not busy status */
-    GPIO_write(Board_BUSY_N, PIN_HIGH);
-
-    return success;
 }
 
 //*****************************************************************************

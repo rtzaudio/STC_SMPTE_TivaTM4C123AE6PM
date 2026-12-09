@@ -804,11 +804,34 @@ Void DecodeTaskFxn(UArg arg0, UArg arg1)
 {
     bool wasSignalPresent = true;
     bool wasTimedOut = false;
+    bool success;
     uint32_t key;
     uint32_t lastBadSyncCount = 0;
+    uint16_t uReply;
+    uint16_t uiData[4];
+    uint16_t uiReply[4];
+    SPI_Handle hSlave;
+    SPI_Params spiParams;
+    SPI_Transaction transaction;
     SMPTE_Decoder_Timecode local;
 
     SMPTE_Decoder *dec = SMPTE_HW_getDecoder();
+
+    /* Open SLAVE SPI port from STC motherboard
+     * 1 Mhz, Moto fmt, polarity 1, phase 0
+     */
+    SPI_Params_init(&spiParams);
+
+    spiParams.transferMode  = SPI_MODE_BLOCKING;
+    spiParams.mode          = SPI_MASTER;
+    spiParams.frameFormat   = SPI_POL1_PHA0;
+    spiParams.bitRate       = 1000000;
+    spiParams.dataSize      = 16;
+
+    hSlave = SPI_open(Board_SPI, &spiParams);
+
+    if (hSlave == NULL)
+        System_abort("Error initializing SPI0\n");
 
     /* Initialize and start edge decode interrupts */
     SMPTE_Decoder_Start();
@@ -822,28 +845,38 @@ Void DecodeTaskFxn(UArg arg0, UArg arg1)
             dec->frameReady = false;
             Hwi_restore(key);
 
+            /* Toggle the LED on each packet received */
+            GPIO_toggle(Board_LED_RXD);
+
             //System_printf("%02u:%02u:%02u:%02u%s [%s]\n",
             //              local.hours, local.minutes,
             //              local.seconds, local.frames,
             //              local.dropFrame ? " DF" : "",
             //              local.direction == SMPTE_DIR_REVERSE ? "REV" : "FWD");
 
-            /* Toggle the LED on each packet received */
-            GPIO_toggle(Board_LED_RXD);
-
             /* Now extract time data from the packet */
-
-            key = GateMutex_enter(gateMutex0);
+            //key = GateMutex_enter(gateMutex0);
             g_timecode.frame = (uint8_t)local.frames;
             g_timecode.secs  = (uint8_t)local.seconds;
             g_timecode.mins  = (uint8_t)local.minutes;
             g_timecode.hours = (uint8_t)local.hours;
-            GateMutex_leave(gateMutex0, key);
+            //GateMutex_leave(gateMutex0, key);
 
-            if (g_bPostInterrupts)
-            {
-                GPIO_write(Board_SMPTE_INT_N, PIN_LOW);
-            }
+            uReply = 0;
+            uiData[0] = uReply;
+            uiData[1] = (((uint16_t)g_timecode.secs  << 8) | ((uint16_t)g_timecode.frame & 0xFF));
+            uiData[2] = (((uint16_t)g_timecode.hours << 8) | ((uint16_t)g_timecode.mins  & 0xFF));
+
+            /* Send the 48-bit reply word back */
+            transaction.count = 3;
+            transaction.txBuf = (Ptr)&uiData;
+            transaction.rxBuf = (Ptr)&uiReply;
+
+            /* Send the SPI transaction */
+            success = SPI_transfer(hSlave, &transaction);
+
+            if (!success)
+                System_printf("LTC: SPI transfer failed\n");
         }
 
         if (dec->signalPresent != wasSignalPresent)
