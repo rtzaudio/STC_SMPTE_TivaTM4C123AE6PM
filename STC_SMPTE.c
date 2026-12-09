@@ -258,10 +258,6 @@ Void ControlTask(UArg a0, UArg a1)
     I2C_Handle handle;
     I2C_Params i2cParams;
 
-    /* Initialize the encoder and decoder */
-    SMPTE_initEncoder();
-    SMPTE_initDecoder();
-
     /* Read system parameters from EEPROM */
     SysConfig_Init(&g_cfg);
     //SysConfig_Read(&g_cfg);
@@ -279,6 +275,10 @@ Void ControlTask(UArg a0, UArg a1)
     if ((handle = I2C_open(Board_I2C, &i2cParams)) == NULL) {
         System_abort("Unable to open I2C port\n");
     }
+
+    /* Initialize the encoder and decoder */
+    SMPTE_initEncoder();
+    SMPTE_initDecoder();
 
     /*
      * Enter the main SPI slave processing loop
