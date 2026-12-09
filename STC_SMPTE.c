@@ -141,6 +141,7 @@ Int main()
     Board_initGeneral();
     Board_initGPIO();
     Board_initSPI();
+    Board_initI2C();
 
     /* Now start the main SPI slave task */
     Error_init(&eb);
@@ -194,6 +195,7 @@ Int main()
  *                   |                               |
  *                 HOUR                             MINS
  */
+
 //*****************************************************************************
 // Read/Write a command to the SMPTE slave board
 //*****************************************************************************

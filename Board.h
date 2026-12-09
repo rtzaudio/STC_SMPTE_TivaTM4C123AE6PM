@@ -42,6 +42,7 @@ extern "C" {
 #define Board_initGeneral           STC_SMPTE_initGeneral
 #define Board_initGPIO              STC_SMPTE_initGPIO
 #define Board_initSPI               STC_SMPTE_initSPI
+#define Board_initI2C               STC_SMPTE_initI2C
 
 #define Board_initWatchdog          STC_SMPTE_initWatchdog
 
