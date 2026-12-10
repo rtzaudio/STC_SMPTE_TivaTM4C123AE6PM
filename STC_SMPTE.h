@@ -97,7 +97,6 @@ Int main();
 void SysConfig_Init(SYSCFG* p);
 int32_t SysConfig_Write(SYSCFG* sp);
 int32_t SysConfig_Read(SYSCFG* sp);
-Void I2CSlaveTask(UArg a0, UArg a1);
 
 #ifdef __cplusplus
 }

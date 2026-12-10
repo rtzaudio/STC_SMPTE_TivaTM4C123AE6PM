@@ -1,8 +1,8 @@
 /* ============================================================================
  *
- * DTC-1200 Digital Transport Controller for Ampex MM-1200 Tape Machines
+ * SMPTE Encoder/Decoder for Ampex MM-1200 using the STC-1200 controller
  *
- * Copyright (C) 2021-2024, RTZ Professional Audio, LLC
+ * Copyright (C) 2021-2026, RTZ Professional Audio, LLC
  * All Rights Reserved
  *
  * RTZ is registered trademark of RTZ Professional Audio, LLC
@@ -45,7 +45,6 @@
 #include <xdc/runtime/System.h>
 #include <xdc/runtime/Error.h>
 #include <xdc/runtime/Gate.h>
-
 /* BIOS Header files */
 #include <ti/sysbios/BIOS.h>
 #include <ti/sysbios/knl/Semaphore.h>
@@ -55,14 +54,15 @@
 #include <ti/sysbios/knl/Clock.h>
 #include <ti/sysbios/knl/Queue.h>
 //#include <ti/sysbios/hal/Timer.h>
-#include <ti/sysbios/family/arm/m3/Hwi.h>
-
+#include <ti/sysbios/hal/Hwi.h>
+#include <ti/sysbios/knl/Mailbox.h>
+#include <ti/sysbios/knl/Task.h>
+//#include <ti/sysbios/family/arm/m3/Hwi.h>
 /* TI-RTOS Driver files */
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/SPI.h>
 #include <ti/drivers/I2C.h>
 #include <ti/drivers/UART.h>
-
 /* Tivaware Driver files */
 #include <driverlib/eeprom.h>
 #include <driverlib/fpu.h>
@@ -82,7 +82,7 @@
 #include <driverlib/systick.h>
 #include <driverlib/timer.h>
 #include <driverlib/uart.h>
-
+/* Tivaware Driver files */
 #include <inc/hw_ints.h>
 #include <inc/hw_memmap.h>
 #include <inc/hw_sysctl.h>
@@ -90,7 +90,6 @@
 #include <inc/hw_ssi.h>
 #include <inc/hw_i2c.h>
 #include <inc/hw_timer.h>
-
 /* Generic Includes */
 #include <file.h>
 #include <stdio.h>
@@ -98,8 +97,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdbool.h>
-
-/* XDCtools Header files */
+/* Application Headers */
 #include "Board.h"
 #include "STC_SMPTE.h"
 #include "STC_SMPTE_CTL.h"
@@ -107,10 +105,16 @@
 #include "STC_SMPTE_Encoder.h"
 
 /* Constants and Macros */
+#define MAILBOX_DEPTH   8
 
 /* Global Data Items */
 SYSCFG g_cfg;
 uint32_t g_systemClock;
+
+static Mailbox_Handle   cmdMailbox;
+
+/* Shared 16-bit response value read by the ISR during master read-back */
+static volatile uint16_t g_txResponse = 0x0000;
 
 /* External Data Items */
 extern SMPTETimecode g_timecode;
@@ -119,8 +123,9 @@ extern volatile bool g_bPostInterrupts;
 extern volatile bool g_encoderEnabled;
 
 /* Static Function Prototypes */
-static bool SMPTE_WriteReg(I2C_Handle handle, uint16_t regdata);
-static bool SMPTE_ReadReg(I2C_Handle handle, uint16_t *result);
+static void initI2C0Slave(void);
+static void i2c0SlaveISR(UArg arg);
+static Void I2CSlaveTask(UArg a0, UArg a1);
 
 //*****************************************************************************
 // Main Program Entry Point
@@ -141,7 +146,6 @@ Int main()
     Board_initGeneral();
     Board_initGPIO();
     Board_initSPI();
-    Board_initI2C();
 
     /* Initialize GPIO states */
     GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);
@@ -161,6 +165,9 @@ Int main()
     /* LEDs off initally at startup up */
     GPIO_write(Board_LED_RXD, Board_LED_OFF);
     GPIO_write(Board_LED_TXD, Board_LED_OFF);
+
+    /* Initialize configuration defaults */
+    SysConfig_Init(&g_cfg);
 
     /* Now start the main SPI slave task */
     Error_init(&eb);
@@ -268,138 +275,174 @@ int32_t SysConfig_Read(SYSCFG* sp)
 }
 
 //*****************************************************************************
-// Read/Write a command to the SMPTE slave board
+// I2C Slave Initialization
 //*****************************************************************************
 
-static bool SMPTE_WriteReg(I2C_Handle handle, uint16_t regdata)
+void initI2C0Slave(void)
 {
-    bool success;
-    I2C_Transaction i2cTransaction;
+    Error_Block eb;
+    Error_init(&eb);
 
-    uint16_t txWord = regdata;
-    uint16_t rxWord = 0;
+    /* Mailbox configured for 16-bit commands */
+    cmdMailbox = Mailbox_create(sizeof(uint16_t), MAILBOX_DEPTH, NULL, &eb);
 
-    i2cTransaction.writeCount = 2;
-    i2cTransaction.writeBuf   = &txWord;
-    i2cTransaction.readCount  = 0;
-    i2cTransaction.readBuf    = &rxWord;
+    SysCtlPeripheralEnable(SYSCTL_PERIPH_I2C0);
+    SysCtlPeripheralEnable(SYSCTL_PERIPH_GPIOB);
+    while (!SysCtlPeripheralReady(SYSCTL_PERIPH_I2C0));
+    while (!SysCtlPeripheralReady(SYSCTL_PERIPH_GPIOB));
 
-    i2cTransaction.slaveAddress = SMPTE_I2C_WRITE;
+    GPIOPinConfigure(GPIO_PB2_I2C0SCL);
+    GPIOPinConfigure(GPIO_PB3_I2C0SDA);
+    GPIOPinTypeI2CSCL(GPIO_PORTB_BASE, GPIO_PIN_2);
+    GPIOPinTypeI2C(GPIO_PORTB_BASE, GPIO_PIN_3);
 
-    /* Initiate SPI transfer */
-    success = I2C_transfer(handle, &i2cTransaction);
+    I2CSlaveInit(I2C0_BASE, SMPTE_I2C_ADDR);
+    I2CSlaveIntClearEx(I2C0_BASE, I2C_SLAVE_INT_DATA | I2C_SLAVE_INT_START | I2C_SLAVE_INT_STOP);
+    I2CSlaveIntEnableEx(I2C0_BASE, I2C_SLAVE_INT_DATA | I2C_SLAVE_INT_START | I2C_SLAVE_INT_STOP);
 
-    return success;
+    Hwi_Params hwiParams;
+    Hwi_Params_init(&hwiParams);
+    Hwi_create(INT_I2C0, i2c0SlaveISR, &hwiParams, &eb);
 }
 
-static bool SMPTE_ReadReg(I2C_Handle handle, uint16_t *result)
+//*****************************************************************************
+// ISR: Handles 16-bit command writes and 16-bit response reads
+//*****************************************************************************
+
+void i2c0SlaveISR(UArg arg)
 {
-    bool success;
-    I2C_Transaction i2cTransaction;
+    static uint8_t rxIdx = 0;
+    static uint8_t txIdx = 0;
+    static uint16_t rxCmd = 0;
+    static uint16_t latchedResp = 0;
 
-    uint16_t txWord = 0;
-    uint16_t rxWord = 0;
+    uint32_t intStatus = I2CSlaveIntStatusEx(I2C0_BASE, true);
 
-    i2cTransaction.writeCount = 0;
-    i2cTransaction.writeBuf   = &txWord;
-    i2cTransaction.readCount  = 2;
-    i2cTransaction.readBuf    = &rxWord;
+    I2CSlaveIntClearEx(I2C0_BASE, intStatus);
 
-    i2cTransaction.slaveAddress = SMPTE_I2C_READ;
+    /* Reset byte indices on START or Repeated START */
+    if (intStatus & I2C_SLAVE_INT_START)
+    {
+        rxIdx = 0;
+        txIdx = 0;
+        rxCmd = 0;
+    }
 
-    /* Initiate SPI transfer */
-    success = I2C_transfer(handle, &i2cTransaction);
+    if (intStatus & I2C_SLAVE_INT_DATA)
+    {
+        uint32_t status = I2CSlaveStatus(I2C0_BASE);
 
-    if (success)
-        *result = rxWord;
+        /* 1. Master Writing 16-Bit Command to Slave (RREQ) */
+        if (status & I2C_SLAVE_ACT_RREQ)
+        {
+            uint8_t byte = (uint8_t)I2CSlaveDataGet(I2C0_BASE);
 
-    return success;
+            if (rxIdx == 0)
+            {
+                rxCmd = ((uint16_t)byte << 8);
+                rxIdx = 1;
+            }
+            else if (rxIdx == 1)
+            {
+                rxCmd |= (uint16_t)byte;
+                rxIdx = 2;
+
+                /* Post completed 16-bit command to Task */
+                Mailbox_post(cmdMailbox, &rxCmd, BIOS_NO_WAIT);
+            }
+        }
+        /* 2. Master Reading 16-Bit Response from Slave (TREQ) */
+        else if (status & I2C_SLAVE_ACT_TREQ)
+        {
+            if (txIdx == 0)
+            {
+                /* Latch latest 16-bit response on first byte request */
+                latchedResp = g_txResponse;
+                I2CSlaveDataPut(I2C0_BASE, (uint8_t)(latchedResp >> 8));
+                txIdx = 1;
+            }
+            else if (txIdx == 1)
+            {
+                I2CSlaveDataPut(I2C0_BASE, (uint8_t)(latchedResp & 0xFF));
+                txIdx = 2;
+            }
+            else
+            {
+                /* Pad with 0xFF if master clocks extra bytes */
+                I2CSlaveDataPut(I2C0_BASE, 0xFF);
+            }
+        }
+    }
+
+    if (intStatus & I2C_SLAVE_INT_STOP)
+    {
+        rxIdx = 0;
+        txIdx = 0;
+    }
 }
 
 //*****************************************************************************
 // This is the main I2C slave task that handles commands from the STC
 // master to control and configure the encode and decode services.
+//
+// Single-Byte Response:
+// g_txResponse is a volatile uint8_t, and the ISR sends it on the
+// first I2C_SLAVE_ACT_TREQ event without multi-byte shifting or latching.
+//
+// Bus Turnaround Reminder:
+// Because commandConsumerTask runs after the Hwi exits, ensure your I2C
+// master either issues a STOP followed by a brief delay before reading back,
+// or uses clock stretching if performing an immediate Repeated START.
 //*****************************************************************************
 
 Void I2CSlaveTask(UArg a0, UArg a1)
 {
-    bool success;
-    uint8_t  cmd;
+    uint8_t  uData;
     uint16_t uRequest;
     uint16_t uReply;
-    uint16_t uData;
-    I2C_Handle handle;
-    I2C_Params i2cParams;
-
-    /* Read system parameters from EEPROM */
-    SysConfig_Init(&g_cfg);
-    //SysConfig_Read(&g_cfg);
-
-    /* Open I2C0 bus from the STC to receive commands from
-     * the STC to configure or control the SMPTE decoder.
-     * It receives a 16-bit command and replies back with
-     * a 16-bit response word.
-     */
-    I2C_Params_init(&i2cParams);
-    i2cParams.transferCallbackFxn = NULL;
-    i2cParams.transferMode        = I2C_MODE_BLOCKING;
-    i2cParams.bitRate             = I2C_100kHz;
-
-    if ((handle = I2C_open(Board_I2C, &i2cParams)) == NULL) {
-        System_abort("Unable to open I2C port\n");
-    }
 
     /* Initialize the encoder and decoder */
     SMPTE_initEncoder();
     SMPTE_initDecoder();
 
+    /* Initialize SMPTE slave device. Note TI-RTOS does not support slave
+     * mode operation for I2C, so we handle the communications ourselves
+     * using interrupts.
+     */
+    initI2C0Slave();
+
     /*
      * Enter the main slave command processing loop
      */
 
-    for(;;)
+    while(1)
     {
-        uRequest = uReply = 0;
-
-        /* Read the first 16-bits with the command and flag bits */
-
-        success = SMPTE_ReadReg(handle, &uRequest);
-
-        if (!success)
-        {
-            /* Loop if error reading SPI! */
-            System_printf("SPI slave rx failed\n");
+        if (!Mailbox_pend(cmdMailbox, &uRequest, BIOS_WAIT_FOREVER)) {
             continue;
         }
 
-        /* Get the command portion bits from upper word */
-        cmd = SMPTE_REG_GET(uRequest);
-
-        /* The lower 8-bits contains any data/flags */
+        /* Get any data passed in lower 8 bits */
         uData = SMPTE_DATA_GET(uRequest);
 
+        uReply = 0;
+
         /*
-         * Handle the register command from the master
+         * Determine the command requested and execute it
          */
 
-        switch(cmd)
+        switch (SMPTE_REG_GET(uRequest))
         {
         case SMPTE_REG_REVID:
-            /* ====================================================
-             * SMPTE CARD REV/ID REGISTER (RO)
-             * ====================================================
-             */
-            uReply = SMPTE_REVID;
-            /* Just echo the word back for now */
-            success = SMPTE_WriteReg(handle, uReply);
+            g_txResponse = SMPTE_CARD_REVID;
             break;
 
-#if 0
         case SMPTE_REG_ENCCTL:
+
             /* ====================================================
              * SMPTE GENERATOR CONTROL REGISTER (RW)
              * ====================================================
              */
+
             if (uRequest & SMPTE_F_READ)
             {
                 /* READ SMPTE GENERATOR CONTROL REGISTER */
@@ -423,13 +466,8 @@ Void I2CSlaveTask(UArg a0, UArg a1)
                 if (g_encoderEnabled)
                     uReply |= SMPTE_ENCCTL_ENABLE;
 
-                /* Send the reply word back */
-                transaction2.count = 1;
-                transaction2.txBuf = (Ptr)&uReply;
-                transaction2.rxBuf = (Ptr)&uDummy;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
+                /* Set the reply word */
+                g_txResponse = uReply;
             }
             else
             {
@@ -470,10 +508,10 @@ Void I2CSlaveTask(UArg a0, UArg a1)
                     if (uRequest & SMPTE_ENCCTL_RESET)
                         SMPTE_Encoder_Reset();
 
+                    /* Start the encoder writing */
                     SMPTE_Encoder_Start();
                 }
             }
-            break;
 
         case SMPTE_REG_DECCTL:
 
@@ -505,16 +543,8 @@ Void I2CSlaveTask(UArg a0, UArg a1)
                 if (SMPTE_HW_isRunning())
                     uReply |= SMPTE_DECCTL_ENABLE;
 
-                if (g_bPostInterrupts)
-                    uReply |= SMPTE_DECCTL_INT;
-
-                /* Send the reply word back */
-                transaction2.count = 1;
-                transaction2.txBuf = (Ptr)&uReply;
-                transaction2.rxBuf = (Ptr)&uDummy;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
+                /* Set the reply word to go back */
+                g_txResponse = uReply;
             }
             else
             {
@@ -559,9 +589,8 @@ Void I2CSlaveTask(UArg a0, UArg a1)
                     SMPTE_Decoder_Start();
                 }
 
-                /* Interrupt on SMPTE packet receive */
-                if (uRequest & SMPTE_DECCTL_INT)
-                    g_bPostInterrupts = true;
+                /* Set the reply word to go back */
+                g_txResponse = 0;
             }
             break;
 
@@ -572,57 +601,12 @@ Void I2CSlaveTask(UArg a0, UArg a1)
              * ====================================================
              */
 
-            /* Release the active low interrupt line */
-            GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);
-
             if (uRequest & SMPTE_F_READ)
             {
                 if (SMPTE_HW_isRunning())
                     uReply |= SMPTE_DECCTL_ENABLE;
 
-                if (g_bPostInterrupts)
-                    uReply |= SMPTE_DECCTL_INT;
-
-                /* Send the reply word back */
-                transaction2.count = 1;
-                transaction2.txBuf = (Ptr)&uReply;
-                transaction2.rxBuf = (Ptr)&uDummy;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
-            }
-            break;
-
-        case SMPTE_REG_DATA:
-
-            /* ====================================================
-             * SMPTE INT DATA REGISTER (RO)
-             * ====================================================
-             */
-
-            /* Release the active low interrupt line */
-            GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);
-
-            if (uRequest & SMPTE_F_READ)
-            {
-                if (g_bPostInterrupts)
-                    uReply |= SMPTE_DECCTL_INT;
-
-                key = GateMutex_enter(gateMutex0);
-
-                uiData[0] = uReply;
-                uiData[1] = (((uint16_t)g_timecode.secs  << 8) | ((uint16_t)g_timecode.frame & 0xFF));
-                uiData[2] = (((uint16_t)g_timecode.hours << 8) | ((uint16_t)g_timecode.mins  & 0xFF));
-
-                GateMutex_leave(gateMutex0, key);
-
-                /* Send the 48-bit reply word back */
-                transaction2.count = 3;
-                transaction2.txBuf = (Ptr)&uiData;
-                transaction2.rxBuf = (Ptr)&uiReply;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
+                g_txResponse =  uReply;
             }
             break;
 
@@ -637,19 +621,13 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             {
                 uReply = (uint16_t)g_txTime.hours;
 
-                /* Send the reply word back */
-                transaction2.count = 1;
-                transaction2.txBuf = (Ptr)&uReply;
-                transaction2.rxBuf = (Ptr)&uDummy;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
+                g_txResponse = uReply;
             }
             else
             {
                 if (uData < 24)
                 {
-                    g_txTime.hours = (uint8_t)uData;
+                    g_txTime.hours = uData;
                 }
             }
             break;
@@ -665,19 +643,13 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             {
                 uReply = (uint16_t)g_txTime.mins;
 
-                /* Send the reply word back */
-                transaction2.count = 1;
-                transaction2.txBuf = (Ptr)&uReply;
-                transaction2.rxBuf = (Ptr)&uDummy;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
+                g_txResponse = uReply;
             }
             else
             {
                 if (uData < 60)
                 {
-                    g_txTime.mins = (uint8_t)uData;
+                    g_txTime.mins = uData;
                 }
             }
             break;
@@ -693,19 +665,13 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             {
                 uReply = (uint16_t)g_txTime.secs;
 
-                /* Send the reply word back */
-                transaction2.count = 1;
-                transaction2.txBuf = (Ptr)&uReply;
-                transaction2.rxBuf = (Ptr)&uDummy;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
+                g_txResponse = uReply;
             }
             else
             {
                 if (uData < 60)
                 {
-                    g_txTime.secs = (uint8_t)uData;
+                    g_txTime.secs = uData;
                 }
             }
             break;
@@ -721,27 +687,15 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             {
                 uReply = (uint16_t)g_txTime.frame;
 
-                /* Send the reply word back */
-                transaction2.count = 1;
-                transaction2.txBuf = (Ptr)&uReply;
-                transaction2.rxBuf = (Ptr)&uDummy;
-
-                /* Send the SPI transaction */
-                success = SPI_transferSync(hSlave, &transaction2);
+                g_txResponse = uReply;
             }
             else
             {
                 if (uData < 30)
                 {
-                    g_txTime.frame = (uint8_t)uData;
+                    g_txTime.frame = uData;
                 }
             }
-            break;
-#endif
-
-        default:
-            /* Just echo back any unknown word */
-            success = SMPTE_WriteReg(handle, uData);
             break;
         }
     }

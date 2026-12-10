@@ -14,55 +14,33 @@
 #ifndef _STC_SMPTE_CTL_H_
 #define _STC_SMPTE_CTL_H_
 
-/* SMPTE CONTROLLER I2C REGISTERS
+/* SMPTE I2C CONTROL REGISTER COMMANDS
  *
- * All registers are 16-bits with the upper word containing the command
- * and flag bits. The lower 8-bits contains any data or flags.
+ * All I2C control registers are 16-bits with the lower nibble of the upper
+ * word containing the register number. The lower 8-bits contains any data
+ * or flags. All commands respond back with a 16-bit word in the same format
+ * and the lower word DATA/FLAGS containins any return data.
  *
  *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
  *   | A | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
  *   | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
  *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |           |   |           |   |                           |
- *     +-----+-----+   +-----+-----+   +-------------+-------------+
- *           |               |                       |
- *          RSVD            REG                  DATA/FLAGS
- *
- * The SMPTE_REG_DATA command register returns an additional 32-bits
- * time code data containing the HH:MM:SS:FF as follows.
- *
- *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
- *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
- *   |15 |14 |13 |12 |11 |10 | 9 | 8 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
- *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |                           |   |                           |
- *     +-------------+-------------+   +-------------+-------------+
- *                   |                               |
- *                  SECS                           FRAME
- *
- *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
- *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
- *   |31 |30 |29 |28 |27 |26 |25 |24 |23 |22 |21 |20 |19 |18 |17 |16 |
- *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |                           |   |                           |
- *     +-------------+-------------+   +-------------+-------------+
- *                   |                               |
- *                 HOUR                             MINS
+ *     |   !       |   |           |   |                           |
+ *     |   +---+---+   +-----+-----+   +-------------+-------------+
+ *     |       |             |                       |
+ *    R/W     RSVD          REG                  DATA/FLAGS
  */
 
 /* Default I2C Addresses for R/W */
-#define SMPTE_I2C_WRITE (0x4E >> 1)     /* SMPTE device addr for WRITES   */
-#define SMPTE_I2C_READ  (0x4F >> 1)     /* SMPTE device addr for READS    */
-
-/* Upper bit of indicates R/W */
-#define SMPTE_F_READ            (1 << 15)       /* Bit-16 1=read 0=write reg   */
+#define SMPTE_I2C_ADDR          (0x78 >> 1)     /* SMPTE device address        */
 
 /* SMPTE Daughter Card ID */
-#define SMPTE_REVID             0xBA10          /* upper nibble always BA      */
+#define SMPTE_CARD_REVID        0xBA10          /* upper nibble always BA      */
 
-/* Register number bits */
 #define SMPTE_REG_MASK          0x0F00          /* C0-C3 register op-code      */
-#define SMPTE_DATA_MASK         0x00FF          /* B0-B7 8-bits of data        */
+#define SMPTE_DATA_MASK         0x00FF          /* B7-B0 data lower 8-bits     */
+
+#define SMPTE_F_READ            0x8000          /* Bit A7 R/W indicator flag   */
 
 /* SMPTE Controller Registers (C0-C3) */
 #define SMPTE_REG_REVID         1               /* Rev=low nibble (RO, 16-bit) */
@@ -99,6 +77,43 @@
 #define SMPTE_DECCTL_INT        (1 << 6)        /* SMPTE decoder int enable    */
 #define SMPTE_DECCTL_ENABLE     (1 << 7)        /* SMPTE decoder enable bit    */
 #define SMPTE_DECCTL_DISABLE    (0)
+
+
+/* SMPTE SPI TIME CODE DATA STRUCTURE
+ *
+ * All registers are 16-bits with the upper word containing the command
+ * and flag bits. The lower 8-bits contains any data or flags.
+ *
+ *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+ *   | A | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
+ *   | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+ *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *     |           |   |           |   |                           |
+ *     +-----+-----+   +-----+-----+   +-------------+-------------+
+ *           |               |                       |
+ *          RSVD            REG                  DATA/FLAGS
+ *
+ * The SMPTE_REG_DATA command register returns an additional 32-bits
+ * time code data containing the HH:MM:SS:FF as follows.
+ *
+ *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+ *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
+ *   |15 |14 |13 |12 |11 |10 | 9 | 8 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+ *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *     |                           |   |                           |
+ *     +-------------+-------------+   +-------------+-------------+
+ *                   |                               |
+ *                  SECS                           FRAME
+ *
+ *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+ *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
+ *   |31 |30 |29 |28 |27 |26 |25 |24 |23 |22 |21 |20 |19 |18 |17 |16 |
+ *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *     |                           |   |                           |
+ *     +-------------+-------------+   +-------------+-------------+
+ *                   |                               |
+ *                 HOUR                             MINS
+ */
 
 #endif /* _STC_SMPTE_CTL_H_ */
 
