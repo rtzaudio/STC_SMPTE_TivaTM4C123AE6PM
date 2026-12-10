@@ -18,8 +18,8 @@
  *
  * All I2C control registers are 16-bits with the lower nibble of the upper
  * word containing the register number. The lower 8-bits contains any data
- * or flags. All commands respond back with a 16-bit word in the same format
- * and the lower word DATA/FLAGS containins any return data.
+ * or flags. All commands respond back with a 16-bit word in the same basic
+ * format with the lower word DATA/FLAGS containing any return data.
  *
  *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
  *   | A | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
