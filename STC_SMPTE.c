@@ -397,6 +397,7 @@ void i2c0SlaveISR(UArg arg)
 
 Void I2CSlaveTask(UArg a0, UArg a1)
 {
+    uint8_t  uCmd;
     uint8_t  uData;
     uint16_t uRequest;
     uint16_t uReply;
@@ -421,7 +422,10 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             continue;
         }
 
-        /* Get any data passed in lower 8 bits */
+        /* Get command and any data */
+
+        uCmd = SMPTE_REG_GET(uRequest);
+
         uData = SMPTE_DATA_GET(uRequest);
 
         uReply = 0;
@@ -430,7 +434,7 @@ Void I2CSlaveTask(UArg a0, UArg a1)
          * Determine the command requested and execute it
          */
 
-        switch (SMPTE_REG_GET(uRequest))
+        switch(uCmd)
         {
         case SMPTE_REG_REVID:
             g_txResponse = SMPTE_CARD_REVID;
