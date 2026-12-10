@@ -186,7 +186,7 @@ void SMPTE_initDecoder(void)
     g_TimerHz = SysCtlClockGet();
 
     /* Set I/O control lines to initial state */
-    GPIO_write(Board_SMPTE_MUTE, PIN_LOW);
+    //GPIO_write(Board_SMPTE_MUTE, PIN_LOW);
     GPIO_write(Board_FRAME_SYNC, PIN_LOW);
     GPIO_write(Board_DIRECTION, PIN_LOW);
     GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);
@@ -307,11 +307,17 @@ int SMPTE_Decoder_Start(void)
 {
     if (!g_decoderEnabled)
     {
-        GPIO_write(Board_SMPTE_MUTE, PIN_LOW);
+        /* Set I/O control lines to initial state */
+        //GPIO_write(Board_SMPTE_MUTE, PIN_LOW);
         GPIO_write(Board_FRAME_SYNC, PIN_LOW);
         GPIO_write(Board_DIRECTION, PIN_LOW);
         GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);
         GPIO_write(Board_BUSY_N, PIN_HIGH);
+
+        /* The status LED will be on solid initially, but
+         * it will blink when data packets are decoded.
+         */
+        GPIO_write(Board_LED_RXD, Board_LED_ON);
 
         SMPTE_LTC_init(&g_LtcDecoder);
 
@@ -362,10 +368,10 @@ int SMPTE_Decoder_Stop(void)
         TimerIntClear(WTIMER0_BASE, TIMER_CAPA_EVENT | TIMER_CAPB_EVENT);
 
         /* Status LED */
-        GPIO_write(Board_LED_RXD, Board_LED_ON);
+        GPIO_write(Board_LED_RXD, Board_LED_OFF);
 
         /* SMPTE input mute on */
-        GPIO_write(Board_SMPTE_MUTE, PIN_LOW);
+        //GPIO_write(Board_SMPTE_MUTE, PIN_LOW);
         GPIO_write(Board_FRAME_SYNC, PIN_LOW);
         GPIO_write(Board_DIRECTION, PIN_LOW);
         GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);

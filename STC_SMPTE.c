@@ -143,14 +143,33 @@ Int main()
     Board_initSPI();
     Board_initI2C();
 
+    /* Initialize GPIO states */
+    GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);
+    GPIO_write(Board_BUSY_N, PIN_HIGH);
+
+    /* Set the relay off by default */
+    GPIO_write(Board_RELAY, Board_RELAY_OFF);
+
+    /* Set output status siganl pins */
+    GPIO_write(Board_CHANGE, PIN_LOW);
+    GPIO_write(Board_DIRECTION, PIN_LOW);
+    GPIO_write(Board_SLOWCODE, PIN_LOW);
+
+    /* Set SMPTE data output pin low */
+    GPIO_write(Board_SMPTE_OUT, PIN_LOW);
+
+    /* LEDs off initally at startup up */
+    GPIO_write(Board_LED_RXD, Board_LED_OFF);
+    GPIO_write(Board_LED_TXD, Board_LED_OFF);
+
     /* Now start the main SPI slave task */
     Error_init(&eb);
     Task_Params_init(&taskParams);
     taskParams.stackSize = 2948;
     taskParams.priority  = 10;
 
-    if (Task_create(ControlTask, &taskParams, &eb) == NULL) {
-        System_abort("ControlTask!\n");
+    if (Task_create(I2CSlaveTask, &taskParams, &eb) == NULL) {
+        System_abort("I2CSlaveTask!\n");
     }
 
     BIOS_start();    /* does not return */
@@ -158,43 +177,95 @@ Int main()
     return 0;
 }
 
+//*****************************************************************************
+// Set default runtime values
+//*****************************************************************************
 
-/* SMPTE CONTROLLER I2C SLAVE REGISTERS
- *
- * All registers are 16-bits with the upper word containing the command
- * and flag bits. The lower 8-bits contains any associated data byte.
- *
- *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
- *   | R | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
- *   | W | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
- *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |   |       |   |           |   |                           |
- *     |   +---+---+   +-----+-----+   +-------------+-------------+
- *     |       |             |                       |
- *    R/W     RSVD          REG                  DATA/FLAGS
- *
- *
- * The SMPTE_REG_DATA command register returns an additional 32-bits
- * of time code data containing the HH:MM:SS:FF as follows.
- *
- *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
- *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
- *   |15 |14 |13 |12 |11 |10 | 9 | 8 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
- *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |                           |   |                           |
- *     +-------------+-------------+   +-------------+-------------+
- *                   |                               |
- *                  SECS                           FRAME
- *
- *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
- *   | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D | D |
- *   |31 |30 |29 |28 |27 |26 |25 |24 |23 |22 |21 |20 |19 |18 |17 |16 |
- *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |                           |   |                           |
- *     +-------------+-------------+   +-------------+-------------+
- *                   |                               |
- *                 HOUR                             MINS
- */
+void SysConfig_Init(SYSCFG* p)
+{
+    /* zero out config structure */
+    memset(p, 0, sizeof(SYSCFG));
+
+    /* set default parameters */
+    p->version    = MAKEREV(FIRMWARE_VER, FIRMWARE_REV);
+    p->build      = FIRMWARE_BUILD;
+    p->debug      = 0;
+    p->sysflags   = 0;
+    p->frame_rate = 30;
+    p->drop_frame = false;
+
+    strcpy(p->timezone, "+0100");
+}
+
+//*****************************************************************************
+// Write system parameters from our global settings buffer to EEPROM.
+//
+// Returns:  0 = Sucess
+//          -1 = Error writing EEPROM data
+//*****************************************************************************
+
+int32_t SysConfig_Write(SYSCFG* sp)
+{
+    int32_t rc = 0;
+
+    sp->version = MAKEREV(FIRMWARE_VER, FIRMWARE_REV);
+    sp->build   = FIRMWARE_BUILD;
+    sp->magic   = MAGIC;
+
+    rc = EEPROMProgram((uint32_t *)sp, 0, sizeof(SYSCFG));
+
+    System_printf("Writing System Parameters (size=%d)\n", sizeof(SYSCFG));
+    System_flush();
+
+    return rc;
+ }
+
+//*****************************************************************************
+// Read system parameters into our global settings buffer from EEPROM.
+//
+// Returns:  0 = Success
+//          -1 = Error reading flash
+//
+//*****************************************************************************
+
+int32_t SysConfig_Read(SYSCFG* sp)
+{
+    SysConfig_Init(sp);
+
+    EEPROMRead((uint32_t *)sp, 0, sizeof(SYSCFG));
+
+    if (sp->magic != MAGIC)
+    {
+        System_printf("ERROR Reading System Parameters - Resetting Defaults...\n");
+        System_flush();
+        SysConfig_Init(sp);
+        SysConfig_Write(sp);
+        return -1;
+    }
+
+    if (sp->version != MAKEREV(FIRMWARE_VER, FIRMWARE_REV))
+    {
+        System_printf("WARNING New Firmware Version - Resetting Defaults...\n");
+        System_flush();
+        SysConfig_Init(sp);
+        SysConfig_Write(sp);
+        return -1;
+    }
+
+    if (sp->build < FIRMWARE_MIN_BUILD)
+    {
+        System_printf("WARNING New Firmware BUILD - Resetting Defaults...\n");
+        System_flush();
+        SysConfig_Init(sp);
+        SysConfig_Write(sp);
+        return -1;
+    }
+
+    System_printf("System Parameters Loaded (size=%d)\n", sizeof(SYSCFG));
+    System_flush();
+
+    return 0;
+}
 
 //*****************************************************************************
 // Read/Write a command to the SMPTE slave board
@@ -250,7 +321,7 @@ static bool SMPTE_ReadReg(I2C_Handle handle, uint16_t *result)
 // master to control and configure the encode and decode services.
 //*****************************************************************************
 
-Void ControlTask(UArg a0, UArg a1)
+Void I2CSlaveTask(UArg a0, UArg a1)
 {
     bool success;
     uint8_t  cmd;
@@ -283,7 +354,7 @@ Void ControlTask(UArg a0, UArg a1)
     SMPTE_initDecoder();
 
     /*
-     * Enter the main SPI slave processing loop
+     * Enter the main slave command processing loop
      */
 
     for(;;)
@@ -674,96 +745,6 @@ Void ControlTask(UArg a0, UArg a1)
             break;
         }
     }
-}
-
-//*****************************************************************************
-// Set default runtime values
-//*****************************************************************************
-
-void SysConfig_Init(SYSCFG* p)
-{
-    /* zero out config structure */
-    memset(p, 0, sizeof(SYSCFG));
-
-    /* set default parameters */
-    p->version    = MAKEREV(FIRMWARE_VER, FIRMWARE_REV);
-    p->build      = FIRMWARE_BUILD;
-    p->debug      = 0;
-    p->sysflags   = 0;
-    p->frame_rate = 30;
-    p->drop_frame = false;
-
-    strcpy(p->timezone, "+0100");
-}
-
-//*****************************************************************************
-// Write system parameters from our global settings buffer to EEPROM.
-//
-// Returns:  0 = Sucess
-//          -1 = Error writing EEPROM data
-//*****************************************************************************
-
-int32_t SysConfig_Write(SYSCFG* sp)
-{
-    int32_t rc = 0;
-
-    sp->version = MAKEREV(FIRMWARE_VER, FIRMWARE_REV);
-    sp->build   = FIRMWARE_BUILD;
-    sp->magic   = MAGIC;
-
-    rc = EEPROMProgram((uint32_t *)sp, 0, sizeof(SYSCFG));
-
-    System_printf("Writing System Parameters (size=%d)\n", sizeof(SYSCFG));
-    System_flush();
-
-    return rc;
- }
-
-//*****************************************************************************
-// Read system parameters into our global settings buffer from EEPROM.
-//
-// Returns:  0 = Success
-//          -1 = Error reading flash
-//
-//*****************************************************************************
-
-int32_t SysConfig_Read(SYSCFG* sp)
-{
-    SysConfig_Init(sp);
-
-    EEPROMRead((uint32_t *)sp, 0, sizeof(SYSCFG));
-
-    if (sp->magic != MAGIC)
-    {
-        System_printf("ERROR Reading System Parameters - Resetting Defaults...\n");
-        System_flush();
-        SysConfig_Init(sp);
-        SysConfig_Write(sp);
-        return -1;
-    }
-
-    if (sp->version != MAKEREV(FIRMWARE_VER, FIRMWARE_REV))
-    {
-        System_printf("WARNING New Firmware Version - Resetting Defaults...\n");
-        System_flush();
-        SysConfig_Init(sp);
-        SysConfig_Write(sp);
-        return -1;
-    }
-
-    if (sp->build < FIRMWARE_MIN_BUILD)
-    {
-        System_printf("WARNING New Firmware BUILD - Resetting Defaults...\n");
-        System_flush();
-        SysConfig_Init(sp);
-        SysConfig_Write(sp);
-        return -1;
-    }
-
-    System_printf("System Parameters Loaded (size=%d)\n", sizeof(SYSCFG));
-    System_flush();
-
-    return 0;
 }
 
 /* End-Of-File */
