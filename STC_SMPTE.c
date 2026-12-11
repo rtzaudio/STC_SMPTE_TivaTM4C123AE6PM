@@ -235,7 +235,6 @@ int32_t SysConfig_Write(SYSCFG* sp)
 //
 // Returns:  0 = Success
 //          -1 = Error reading flash
-//
 //*****************************************************************************
 
 int32_t SysConfig_Read(SYSCFG* sp)
@@ -277,9 +276,28 @@ int32_t SysConfig_Read(SYSCFG* sp)
     return 0;
 }
 
-//*****************************************************************************
-// I2C Slave Initialization
-//*****************************************************************************
+/* ============================================================================
+ * I2C Slave Initialization - Note the TI-RTOS I2C driver only supports
+ * master mode operation. Here's were handling the I2C interrupts directly
+ * to support slave mode operation. Every I2C command is a 16-bit command
+ * word followed by a 16-bit return status or data word.
+ *
+ * SMPTE I2C CONTROL REGISTER COMMANDS
+ *
+ * All I2C control registers are 16-bits with the lower nibble of the upper
+ * word containing the register number. The lower 8-bits contains any data
+ * or flags. All commands respond back with a 16-bit word in the same basic
+ * format with the lower word DATA/FLAGS containing any return data.
+ *
+ *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+ *   | A | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
+ *   | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+ *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+ *     |   !       |   |           |   |                           |
+ *     |   +---+---+   +-----+-----+   +-------------+-------------+
+ *     |       |             |                       |
+ *    R/W     RSVD          REG                  DATA/FLAGS
+ * ============================================================================ */
 
 void initI2C0Slave(void)
 {
