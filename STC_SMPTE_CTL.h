@@ -35,7 +35,7 @@
 #define SMPTE_I2C_ADDR          (0x78 >> 1)     /* SMPTE device address        */
 
 /* SMPTE Daughter Card ID */
-#define SMPTE_CARD_REVID        0xBA10          /* upper nibble always BA      */
+#define SMPTE_CARD_REVID        0xBA10          /* upper byte always BA        */
 
 #define SMPTE_REG_MASK          0x0F00          /* C0-C3 register op-code      */
 #define SMPTE_DATA_MASK         0x00FF          /* B7-B0 data lower 8-bits     */

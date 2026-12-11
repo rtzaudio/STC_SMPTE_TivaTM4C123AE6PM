@@ -119,7 +119,6 @@ static volatile uint16_t g_txResponse = 0x0000;
 /* External Data Items */
 extern SMPTETimecode g_timecode;
 extern SMPTETimecode g_txTime;
-extern volatile bool g_bPostInterrupts;
 extern volatile bool g_encoderEnabled;
 
 /* Static Function Prototypes */
@@ -276,28 +275,12 @@ int32_t SysConfig_Read(SYSCFG* sp)
     return 0;
 }
 
-/* ============================================================================
- * I2C Slave Initialization - Note the TI-RTOS I2C driver only supports
- * master mode operation. Here's were handling the I2C interrupts directly
- * to support slave mode operation. Every I2C command is a 16-bit command
- * word followed by a 16-bit return status or data word.
- *
- * SMPTE I2C CONTROL REGISTER COMMANDS
- *
- * All I2C control registers are 16-bits with the lower nibble of the upper
- * word containing the register number. The lower 8-bits contains any data
- * or flags. All commands respond back with a 16-bit word in the same basic
- * format with the lower word DATA/FLAGS containing any return data.
- *
- *   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
- *   | A | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
- *   | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
- *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
- *     |   !       |   |           |   |                           |
- *     |   +---+---+   +-----+-----+   +-------------+-------------+
- *     |       |             |                       |
- *    R/W     RSVD          REG                  DATA/FLAGS
- * ============================================================================ */
+//*****************************************************************************
+// I2C Slave Initialization - Note the TI-RTOS I2C driver only supports
+// master mode operation. Here's were handling the I2C interrupts directly
+// to support slave mode operation. Every I2C command is a 16-bit command
+// word followed by a 16-bit return status or data word.
+//*****************************************************************************
 
 void initI2C0Slave(void)
 {
@@ -403,16 +386,28 @@ void i2c0SlaveISR(UArg arg)
 
 //*****************************************************************************
 // This is the main I2C slave task that handles commands from the STC
-// master to control and configure the encode and decode services.
+// master to control and configure the SMPTE encoder and decoder services.
 //
-// Single-Byte Response:
-// g_txResponse is a volatile uint8_t, and the ISR sends it on the
-// first I2C_SLAVE_ACT_TREQ event without multi-byte shifting or latching.
-//
-// Bus Turnaround Reminder:
-// Because commandConsumerTask runs after the Hwi exits, ensure your I2C
+// BUS TURNAROUND REMINDER:
+// Because I2CSlaveTask runs after the Hwi exits, ensure your I2C
 // master either issues a STOP followed by a brief delay before reading back,
 // or uses clock stretching if performing an immediate Repeated START.
+//
+// SMPTE I2C CONTROL REGISTER COMMANDS:
+// All I2C control registers are 16-bits with the lower nibble of the upper
+// word containing the register number. The lower 8-bits contains any data
+// or flags. All commands respond back with a 16-bit word in the same basic
+// format with the lower word DATA/FLAGS containing any return data or status.
+//
+//   +---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+---+
+//   | A | A | A | A | C | C | C | C | B | B | B | B | B | B | B | B |
+//   | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+//     |   !       |   |           |   |                           |
+//     |   +---+---+   +-----+-----+   +-------------+-------------+
+//     |       |             |                       |
+//    R/W     RSVD          REG                  DATA/FLAGS
+//
 //*****************************************************************************
 
 Void I2CSlaveTask(UArg a0, UArg a1)
@@ -442,12 +437,13 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             continue;
         }
 
-        /* Get command and any data */
-
+        /* Get register number from the lower nibble of upper word */
         uCmd = SMPTE_REG_GET(uRequest);
 
+        /* Get any data associated with command from lower byte */
         uData = SMPTE_DATA_GET(uRequest);
 
+        /* Default return response word is zero */
         uReply = 0;
 
         /*
@@ -457,6 +453,12 @@ Void I2CSlaveTask(UArg a0, UArg a1)
         switch(uCmd)
         {
         case SMPTE_REG_REVID:
+
+            /* ====================================================
+             * SMPTE GENERATOR FIRMWARE ID & REV
+             * ====================================================
+             */
+
             g_txResponse = SMPTE_CARD_REVID;
             break;
 

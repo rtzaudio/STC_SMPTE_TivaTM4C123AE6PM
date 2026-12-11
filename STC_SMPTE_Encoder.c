@@ -93,7 +93,7 @@
 
 SMPTETimecode g_txTime;
 
-bool g_encoderEnabled = false;
+volatile bool g_encoderEnabled = false;
 
 volatile uint8_t  g_txBitState = 0;
 volatile uint8_t  g_txHalfBit = 0;
@@ -231,8 +231,8 @@ int SMPTE_Encoder_Start(void)
 
 int SMPTE_Encoder_Stop(void)
 {
-    if (!g_encoderEnabled)
-        return 0;
+    //if (!g_encoderEnabled)
+    //    return 0;
 
     /* Disable WTIMER1A */
     TimerDisable(WTIMER1_BASE, TIMER_A);

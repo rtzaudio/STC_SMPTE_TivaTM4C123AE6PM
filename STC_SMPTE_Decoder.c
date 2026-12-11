@@ -116,7 +116,6 @@
 
 SMPTETimecode g_timecode;
 
-bool volatile g_bPostInterrupts;
 bool volatile g_decoderEnabled;
 
 /*** Static Data Items ***/
@@ -337,8 +336,6 @@ int SMPTE_Decoder_Start(void)
 
         Clock_start(Clock_handle(&g_WatchdogClockStruct));
 
-        g_bPostInterrupts = true;
-
         g_decoderEnabled = true;
     }
 
@@ -376,8 +373,6 @@ int SMPTE_Decoder_Stop(void)
         GPIO_write(Board_DIRECTION, PIN_LOW);
         GPIO_write(Board_SMPTE_INT_N, PIN_HIGH);
         GPIO_write(Board_BUSY_N, PIN_HIGH);
-
-        g_bPostInterrupts = false;
 
         g_decoderEnabled = false;
     }
