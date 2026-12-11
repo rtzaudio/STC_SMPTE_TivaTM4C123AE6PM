@@ -360,16 +360,13 @@ void i2c0SlaveISR(UArg arg)
 
             if (rxIdx == 0)
             {
-                //rxCmd = ((uint16_t)byte << 8);
                 rxCmd = (uint16_t)byte & 0xFF;
                 rxIdx = 1;
             }
             else if (rxIdx == 1)
             {
-                //rxCmd |= (uint16_t)byte;
                 rxCmd |= ((uint16_t)byte << 8);
                 rxIdx = 2;
-
                 /* Post completed 16-bit command to Task */
                 Mailbox_post(cmdMailbox, &rxCmd, BIOS_NO_WAIT);
             }
@@ -381,13 +378,11 @@ void i2c0SlaveISR(UArg arg)
             {
                 /* Latch latest 16-bit response on first byte request */
                 latchedResp = g_txResponse;
-                //I2CSlaveDataPut(I2C0_BASE, (uint8_t)(latchedResp >> 8));
                 I2CSlaveDataPut(I2C0_BASE, (uint8_t)(latchedResp & 0xFF));
                 txIdx = 1;
             }
             else if (txIdx == 1)
             {
-                //I2CSlaveDataPut(I2C0_BASE, (uint8_t)(latchedResp & 0xFF));
                 I2CSlaveDataPut(I2C0_BASE, (uint8_t)(latchedResp >> 8));
                 txIdx = 2;
             }
