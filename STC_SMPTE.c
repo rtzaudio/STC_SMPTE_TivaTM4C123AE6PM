@@ -116,6 +116,13 @@ static Mailbox_Handle   cmdMailbox;
 /* Shared 16-bit response value read by the ISR during master read-back */
 static volatile uint16_t g_txResponse = 0x0000;
 
+/* Decoder-owned copy of the FPS bits last written to SMPTE_REG_DECCTL. The
+ * decoder auto-detects the incoming rate, so this is only echoed back on a
+ * read. It is deliberately separate from g_cfg.frame_rate/drop_frame, which
+ * belong to the encoder, so the two can run at different rates.
+ */
+static uint8_t g_decCtlFps = SMPTE_CTL_FPS30;
+
 /* External Data Items */
 extern SMPTETimecode g_timecode;
 extern SMPTETimecode g_txTime;
@@ -538,6 +545,7 @@ Void I2CSlaveTask(UArg a0, UArg a1)
                     SMPTE_Encoder_Start();
                 }
             }
+            break;
 
         case SMPTE_REG_DECCTL:
 
@@ -550,21 +558,7 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             {
                 /* READ SMPTE DECODER CONTROL REGISTER */
 
-                switch(g_cfg.frame_rate)
-                {
-                case 24:
-                    uReply = SMPTE_CTL_FPS24;
-                    break;
-                case 25:
-                    uReply = SMPTE_CTL_FPS25;
-                    break;
-                case 30:
-                    uReply = (g_cfg.drop_frame) ? SMPTE_CTL_FPS30D : SMPTE_CTL_FPS30;
-                    break;
-                default:
-                    uReply = 0;
-                    break;
-                }
+                uReply = g_decCtlFps;
 
                 if (SMPTE_HW_isRunning())
                     uReply |= SMPTE_DECCTL_ENABLE;
@@ -576,33 +570,15 @@ Void I2CSlaveTask(UArg a0, UArg a1)
             {
                 /* WRITE SMPTE DECODER CONTROL REGISTER */
 
-                /* Stop the generator if it's already running */
+                /* Stop the decoder if it's already running */
                 SMPTE_Decoder_Stop();
 
-                /* Determine the frame rate requested */
-                switch(SMPTE_DECCTL_FPS(uRequest))
-                {
-                case SMPTE_CTL_FPS24:
-                    g_cfg.frame_rate = 24;
-                    g_cfg.drop_frame = false;
-                    break;
-                case SMPTE_CTL_FPS25:
-                    g_cfg.frame_rate = 25;
-                    g_cfg.drop_frame = false;
-                    break;
-                case SMPTE_CTL_FPS30:
-                    g_cfg.frame_rate = 30;
-                    g_cfg.drop_frame = false;
-                    break;
-                case SMPTE_CTL_FPS30D:
-                    g_cfg.frame_rate = 30;
-                    g_cfg.drop_frame = true;
-                    break;
-                default:
-                    g_cfg.frame_rate = 30;
-                    g_cfg.drop_frame = true;
-                    break;
-                }
+                /* Remember the requested FPS bits for read-back only. The
+                 * decoder auto-detects the incoming frame rate, and
+                 * g_cfg.frame_rate/drop_frame belong to the encoder, so they
+                 * are never modified from the decoder register.
+                 */
+                g_decCtlFps = (uint8_t)SMPTE_DECCTL_FPS(uRequest);
 
                 /* Start the SMPTE decoder if enable flag set */
                 if (uRequest & SMPTE_DECCTL_ENABLE)
